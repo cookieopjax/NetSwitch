@@ -1,0 +1,15 @@
+/dist/
+*.exe
+*.zip
+*.user
+*.suo
+*.pdb
+*.log
+*.new
+/bin/
+/obj/
+/tests/preview.png
+/tests/tray-preview.png
+/tests/Diagnostic.cs
+settings.xml
+.vs/
