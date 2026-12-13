@@ -8,11 +8,13 @@ using System.ComponentModel;
 namespace NetSwitch {
     public sealed class Choice { public string Id, Name; }
     public sealed class AdapterAlias { public string Id, Name; }
+    public sealed class AdapterColor { public string Id, Key; }
     public sealed class SavedMetric { public string Id; public int Family; public bool Automatic; public uint Metric; }
     public sealed class State {
         public List<Choice> Order = new List<Choice>();
         public List<SavedMetric> Backup = new List<SavedMetric>();
         public List<AdapterAlias> Aliases = new List<AdapterAlias>();
+        public List<AdapterColor> Colors = new List<AdapterColor>();
         public bool Enabled = true, StartupInitialized;
         public bool HideWaitingGateway = true, HideHyperV = true;
         public string Alias(string id) {
@@ -22,6 +24,26 @@ namespace NetSwitch {
         public void SetAlias(string id, string name) {
             Aliases.RemoveAll(a => String.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase));
             if (!String.IsNullOrWhiteSpace(name)) Aliases.Add(new AdapterAlias { Id = id, Name = name.Trim() });
+        }
+        public string ColorKey(string id) {
+            var item = Colors.FirstOrDefault(c => String.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase));
+            return item != null && NetworkPalette.Find(item.Key) != null ? item.Key : null;
+        }
+        public void SetColor(string id, string key) {
+            if (String.IsNullOrEmpty(id) || NetworkPalette.Find(key) == null) throw new ArgumentException("無效的網路顏色設定。");
+            Colors.RemoveAll(c => String.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase));
+            Colors.Add(new AdapterColor { Id = id, Key = key });
+        }
+        public bool EnsureColors() {
+            bool changed = false;
+            foreach (Choice choice in Order) {
+                if (ColorKey(choice.Id) != null) continue;
+                var used = new HashSet<string>(Order.Select(c => ColorKey(c.Id)).Where(k => k != null));
+                string key = NetworkPalette.Defaults.FirstOrDefault(k => !used.Contains(k))
+                    ?? NetworkPalette.Defaults[Order.IndexOf(choice) % NetworkPalette.Defaults.Length];
+                SetColor(choice.Id,key); changed = true;
+            }
+            return changed;
         }
         public bool ShowAdapter(Adapter adapter) {
             if (Order.Any(c => String.Equals(c.Id, adapter.Id, StringComparison.OrdinalIgnoreCase))) return true;

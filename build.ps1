@@ -1,4 +1,4 @@
-param([string]$OutputPath = 'dist\NetSwitch-1.4.exe')
+param([string]$OutputPath = 'dist\NetSwitch-1.6.exe')
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -41,7 +41,7 @@ foreach ($f in $frames) {
 foreach ($f in $frames) { $writer.Write([byte[]]$f[1]) }
 $writer.Dispose()
 $sources = @(Get-ChildItem -LiteralPath src -Filter '*.cs' | ForEach-Object FullName)
-$refs = @('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Xml.dll','/r:Microsoft.CSharp.dll')
+$refs = @('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Xml.dll','/r:System.Web.Extensions.dll','/r:Microsoft.CSharp.dll')
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$OutputPath" /win32manifest:src/app.manifest /win32icon:src/NetSwitch.ico $refs $sources
 if ($LASTEXITCODE -ne 0) { throw 'App build failed.' }
 & $csc /nologo /target:exe /platform:x64 /optimize+ /codepage:65001 /main:Tests /out:tests/NetSwitch.Tests.exe /win32icon:src/NetSwitch.ico $refs $sources (Join-Path $PSScriptRoot 'tests\Tests.cs')

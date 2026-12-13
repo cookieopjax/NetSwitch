@@ -22,20 +22,26 @@ namespace NetSwitch {
         readonly System.Windows.Forms.Timer timer;
         readonly ListView list;
         readonly Label activeLabel, statusLabel;
-        readonly Button prefer, up, down, manage, rename, toggle, startup, settingsButton;
-        readonly ContextMenuStrip settingsMenu;
+        readonly Button prefer, up, down, manage, rename, toggle, startup, settingsButton, colorButton;
+        readonly ContextMenuStrip settingsMenu, colorMenu;
+        readonly ImageList colorImages = new ImageList();
+        readonly Dictionary<string,Bitmap> swatches = new Dictionary<string,Bitmap>();
         readonly Icon icon;
         Icon badgeIcon;
-        string badgeInitial = "";
+        string badgeColor = null;
         List<Adapter> adapters = new List<Adapter>();
         string lastSignature = "", error = "", startupError = "", topology = "";
         DateTime lastApply = DateTime.MinValue;
+        DateTime nextUpdateCheck = DateTime.UtcNow.AddSeconds(5);
+        ReleaseInfo availableUpdate;
+        bool updateBusy, downloading;
         bool forced, exiting, running, startupOn;
         volatile bool networkChanged = true;
         int scanQueued;
 
         public TrayApp(State settings, EventWaitHandle wake, bool background, bool preview) {
             state = settings; this.wake = wake; this.preview = preview;
+            if (state.EnsureColors() && !preview) state.Save();
             metrics = new MetricManager(state);
             icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
             window = new Form { Text = "NetSwitch", Icon = icon, Size = new Size(670, 420), MinimumSize = new Size(600, 360),
@@ -55,8 +61,16 @@ namespace NetSwitch {
             card.Controls.Add(activeLabel, 0, 0); card.Controls.Add(statusLabel, 0, 1); layout.Controls.Add(card, 0, 0);
             list = new ListView { View = View.Details, Dock = DockStyle.Fill, FullRowSelect = true, MultiSelect = false,
                 HideSelection = false, BorderStyle = BorderStyle.FixedSingle, HeaderStyle = ColumnHeaderStyle.Nonclickable, ShowItemToolTips = true };
-            list.Columns.Add("順序", 70); list.Columns.Add("網路介面", 282); list.Columns.Add("狀態", 180);
-            list.Resize += (s,e) => { list.Columns[1].Width = Math.Max(160, list.ClientSize.Width - 262); };
+            colorImages.ColorDepth = ColorDepth.Depth32Bit;
+            colorImages.ImageSize = new Size(16,16);
+            foreach (var color in NetworkPalette.Colors.Concat(new[] { NetworkPalette.Neutral })) {
+                var swatch = NetworkPalette.Swatch(color.Key);
+                swatches.Add(color.Key, swatch);
+                colorImages.Images.Add(color.Key, swatch);
+            }
+            list.SmallImageList = colorImages;
+            list.Columns.Add("順序", 70); list.Columns.Add("網路介面", 282); list.Columns.Add("狀態", 120); list.Columns.Add("顏色", 104);
+            list.Resize += (s,e) => { list.Columns[1].Width = Math.Max(160, list.ClientSize.Width - 310); };
             list.SelectedIndexChanged += (s,e) => UpdateButtons();
             list.DoubleClick += (s,e) => { if (SelectedId != null) Prefer(SelectedId); };
             layout.Controls.Add(list, 0, 1);
@@ -71,12 +85,15 @@ namespace NetSwitch {
             toggle = MakeButton("暫停自動切換", 138, false, Toggle);
             startup = MakeButton("開機啟動", 132, false, ToggleStartup);
             settingsMenu = new ContextMenuStrip { Font = window.Font };
+            colorMenu = new ContextMenuStrip { Font = window.Font, ShowImageMargin = true, ShowCheckMargin = true };
+            colorButton = MakeButton("設定顏色 ▾", 116, false, OpenColorMenu);
             settingsButton = MakeButton("設定 ▾", 90, false, OpenSettings);
-            options.Controls.AddRange(new Control[] { toggle, startup, settingsButton }); layout.Controls.Add(options, 0, 3);
+            options.Controls.AddRange(new Control[] { toggle, startup, colorButton, settingsButton }); layout.Controls.Add(options, 0, 3);
             menu = new ContextMenuStrip { Font = new Font("Microsoft JhengHei UI", 10) };
             menu.Opening += (s,e) => BuildMenu();
             tray = new NotifyIcon { Visible = true, Icon = icon, Text = "NetSwitch", ContextMenuStrip = menu };
             tray.MouseClick += (s,e) => { if (e.Button == MouseButtons.Left) ShowWindow(); };
+            tray.BalloonTipClicked += (s,e) => { if (availableUpdate != null && !updateBusy) StartUpdate(); };
             GC.KeepAlive(window.Handle);
             if (!preview) {
                 try {
@@ -90,7 +107,7 @@ namespace NetSwitch {
                 NetworkChange.NetworkAvailabilityChanged += Availability;
             }
             timer = new System.Windows.Forms.Timer { Interval = 200 };
-            timer.Tick += (s,e) => { if (wake != null && wake.WaitOne(0)) ShowWindow(); Tick(); };
+            timer.Tick += (s,e) => { if (wake != null && wake.WaitOne(0)) ShowWindow(); Tick(); if (!preview && DateTime.UtcNow >= nextUpdateCheck && !updateBusy) CheckUpdate(false); };
             Tick(); timer.Start();
             if (!background || state.Order.Count == 0) ShowWindow();
         }
@@ -145,7 +162,7 @@ namespace NetSwitch {
             if (preview) return;
             Startup.Set(!startupOn); startupOn = Startup.IsEnabled(); state.StartupInitialized = true; startupError = ""; Save();
         }
-        void Save() { if (!preview) state.Save(); lastApply = DateTime.MinValue; lastSignature = ""; networkChanged = true; }
+        void Save() { state.EnsureColors(); if (!preview) state.Save(); lastApply = DateTime.MinValue; lastSignature = ""; networkChanged = true; }
         string OriginalNameOf(string id) {
             var a = adapters.FirstOrDefault(x => x.Id == id);
             var c = Find(id);
@@ -172,12 +189,108 @@ namespace NetSwitch {
             }
         }
         void OpenSettings() { BuildSettingsMenu(); settingsMenu.Show(settingsButton, new Point(0, settingsButton.Height + 2)); }
+        void OpenColorMenu() {
+            string id = SelectedId; if (id == null) return;
+            colorMenu.Items.Clear();
+            colorMenu.Items.Add(new ToolStripMenuItem(NameOf(id)) { Enabled = false });
+            colorMenu.Items.Add(new ToolStripSeparator());
+            foreach (var color in NetworkPalette.Colors) {
+                string key = color.Key;
+                colorMenu.Items.Add(new ToolStripMenuItem(color.Name, swatches[key], (s,e) => Perform(() => {
+                    state.SetColor(id,key); SaveDisplay();
+                })) { Checked = state.ColorKey(id) == key });
+            }
+            colorMenu.Show(colorButton,new Point(0,colorButton.Height + 2));
+        }
         void BuildSettingsMenu() {
             settingsMenu.Items.Clear();
             settingsMenu.Items.Add(new ToolStripMenuItem("隱藏等待閘道的介面", null, (s,e) => Perform(() => { state.HideWaitingGateway = !state.HideWaitingGateway; SaveDisplay(); })) { Checked = state.HideWaitingGateway });
             settingsMenu.Items.Add(new ToolStripMenuItem("隱藏 Hyper-V 介面", null, (s,e) => Perform(() => { state.HideHyperV = !state.HideHyperV; SaveDisplay(); })) { Checked = state.HideHyperV });
             settingsMenu.Items.Add(new ToolStripSeparator());
             settingsMenu.Items.Add(new ToolStripMenuItem("已加入管理的介面保持顯示") { Enabled = false });
+            settingsMenu.Items.Add(new ToolStripSeparator());
+            settingsMenu.Items.Add(UpdateMenuItem());
+            settingsMenu.Items.Add(new ToolStripMenuItem("目前版本 v" + Updater.Current.ToString(3)) { Enabled = false });
+        }
+        ToolStripMenuItem UpdateMenuItem() {
+            string text = downloading ? "正在下載更新…" : updateBusy ? "正在檢查更新…" :
+                availableUpdate != null ? "立即更新至 " + availableUpdate.Tag : "檢查更新";
+            return new ToolStripMenuItem(text,null,(s,e)=>UpdateAction()) { Enabled = !updateBusy };
+        }
+        void UpdateAction() {
+            if (updateBusy) return;
+            if (availableUpdate != null) StartUpdate(); else CheckUpdate(true);
+        }
+        void PostToUi(Action action) {
+            if (exiting || window.IsDisposed) return;
+            try { window.BeginInvoke(new Action(()=>{ if(!exiting)action(); })); }
+            catch (InvalidOperationException) { }
+        }
+        void CheckUpdate(bool interactive) {
+            if (updateBusy || preview || exiting) return;
+            updateBusy = true; downloading = false;
+            nextUpdateCheck = DateTime.UtcNow.AddHours(12);
+            ThreadPool.QueueUserWorkItem(_=>{
+                ReleaseInfo result=null; string failure=null;
+                try { result=Updater.Check(); }
+                catch(Exception e) { failure=e.Message; }
+                PostToUi(()=>{
+                    updateBusy=false;
+                    if(failure!=null) {
+                        nextUpdateCheck=DateTime.UtcNow.AddHours(1);
+                        if(interactive) MessageBox.Show(window,"無法檢查更新："+failure,"NetSwitch",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                        return;
+                    }
+                    bool newNotice=result!=null && (availableUpdate==null || availableUpdate.Tag!=result.Tag);
+                    availableUpdate=result;
+                    RefreshView(DateTime.UtcNow);
+                    if(result==null) {
+                        if(interactive) MessageBox.Show(window,"目前已是最新版本 v"+Updater.Current.ToString(3),"NetSwitch",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                    } else if(interactive) {
+                        if(MessageBox.Show(window,"發現新版 "+result.Tag+"。立即下載並更新？","NetSwitch 更新",MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes) StartUpdate();
+                    } else if(newNotice) {
+                        tray.BalloonTipTitle="NetSwitch 有新版 "+result.Tag;
+                        tray.BalloonTipText="點選通知即可下載並更新，原有設定會保留。";
+                        tray.BalloonTipIcon=ToolTipIcon.Info; tray.ShowBalloonTip(6000);
+                    }
+                });
+            });
+        }
+        void StartUpdate() {
+            if (updateBusy || preview || exiting || availableUpdate==null) return;
+            ReleaseInfo release=availableUpdate;
+            updateBusy=true; downloading=true;
+            RefreshView(DateTime.UtcNow);
+            ThreadPool.QueueUserWorkItem(_=>{
+                string path=null,failure=null;
+                try { path=Updater.Download(release); } catch(Exception e) { failure=e.Message; }
+                PostToUi(()=>{
+                    if(failure!=null) {
+                        updateBusy=false; downloading=false; RefreshView(DateTime.UtcNow);
+                        MessageBox.Show(window,"下載更新失敗："+failure,"NetSwitch",MessageBoxButtons.OK,MessageBoxIcon.Warning); return;
+                    }
+                    try {
+                        state.Save();
+                        ThreadPool.QueueUserWorkItem(__=>{
+                            string launchError=null;
+                            try { Updater.StartInstaller(path,release.Sha256); }
+                            catch(Exception e) { launchError=e.Message; }
+                            PostToUi(()=>{
+                                if(launchError!=null) {
+                                    updateBusy=false; downloading=false; RefreshView(DateTime.UtcNow);
+                                    MessageBox.Show(window,"無法啟動更新："+launchError,"NetSwitch",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                                } else {
+                                    // Keep routing backups intact while the new process takes over.
+                                    ExitApp();
+                                }
+                            });
+                        });
+                    } catch(Exception e) {
+                        updateBusy=false; downloading=false; RefreshView(DateTime.UtcNow);
+                        MessageBox.Show(window,"無法啟動更新："+e.Message,"NetSwitch",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                    }
+                });
+            });
         }
         void Tick() {
             if (running || exiting) return;
@@ -228,8 +341,11 @@ namespace NetSwitch {
             if (state.Enabled && policy.ReturnAt.HasValue) status = "等待 " + NameOf(policy.Pending) + " 穩定：" + Math.Max(0, Math.Ceiling((policy.ReturnAt.Value - now).TotalSeconds)) + " 秒";
             if (error.Length > 0) status = "設定未完成：" + error;
             else if (startupError.Length > 0) status = startupError;
+            if (downloading) status="正在下載更新，完成後將重新啟動…";
+            else if (availableUpdate!=null && error.Length==0 && startupError.Length==0 && !policy.ReturnAt.HasValue)
+                status += "　｜　有新版 " + availableUpdate.Tag;
             activeLabel.Text = headline; statusLabel.Text = status;
-            tray.Text = Cut("NetSwitch · " + headline, 63);
+            tray.Text = Cut("NetSwitch · " + (availableUpdate==null ? "" : "有新版 "+availableUpdate.Tag+" · ") + headline, 63);
             RefreshTrayBadge();
             toggle.Text = state.Enabled ? "暫停自動切換" : "恢復自動切換";
             startup.Text = startupOn ? "開機啟動：開" : "開機啟動：關";
@@ -237,12 +353,12 @@ namespace NetSwitch {
         }
         static string Cut(string value, int max) { return value.Length > max ? value.Substring(0, max) : value; }
         void RefreshTrayBadge() {
-            string initial = state.Enabled && policy.Active != null && error.Length == 0
-                ? TrayBadge.Initial(NameOf(policy.Active)) : "";
-            if (initial == badgeInitial) return;
+            string key = state.Enabled && policy.Active != null && error.Length == 0
+                ? state.ColorKey(policy.Active) ?? "neutral" : "neutral";
+            if (key == badgeColor) return;
             Icon next = null;
             try {
-                if (initial.Length > 0) next = TrayBadge.Create(icon, initial);
+                next = TrayBadge.Create(icon, key);
                 tray.Icon = next ?? icon;
             } catch {
                 if (next != null) next.Dispose();
@@ -250,20 +366,23 @@ namespace NetSwitch {
                 tray.Icon = icon;
             }
             if (badgeIcon != null) badgeIcon.Dispose();
-            badgeIcon = next; badgeInitial = initial;
+            badgeIcon = next; badgeColor = key;
         }
         void AddRow(string id, string rank) {
             var a = adapters.FirstOrDefault(x => x.Id == id);
             string status = a == null ? "未連接" : !a.Link ? "未連線" : !a.Ready ? "等待閘道" : "可用";
             if (state.Enabled && policy.Active == id && a != null && a.Ready) status = error.Length == 0 ? "使用中" : "選定";
-            var row = new ListViewItem(new[] { rank, NameOf(id), status }) { Tag = id, ToolTipText = OriginalNameOf(id) + (a == null ? "" : "\n" + a.Description), ForeColor = a != null && a.Ready ? Ink : Muted };
+            string key = state.ColorKey(id);
+            string colorName = key == null ? "未設定" : NetworkPalette.Resolve(key).Name;
+            var row = new ListViewItem(new[] { rank, NameOf(id), status, colorName }) { Tag = id, ImageKey = key ?? "neutral", ToolTipText = OriginalNameOf(id) + (a == null ? "" : "\n" + a.Description) + "\n顏色：" + colorName, ForeColor = a != null && a.Ready ? Ink : Muted };
             if (state.Enabled && policy.Active == id) { row.BackColor = Color.FromArgb(237, 245, 255); row.ForeColor = Blue; }
             list.Items.Add(row);
         }
         void UpdateButtons() {
-            if (prefer == null || manage == null || rename == null) return;
+            if (prefer == null || manage == null || rename == null || colorButton == null) return;
             string id = SelectedId; var c = Find(id); int i = c == null ? -1 : state.Order.IndexOf(c);
             prefer.Enabled = id != null; manage.Enabled = id != null; rename.Enabled = id != null;
+            colorButton.Enabled = id != null;
             up.Enabled = i > 0; down.Enabled = i >= 0 && i < state.Order.Count - 1;
             manage.Text = c == null ? "加入管理" : "移除管理";
         }
@@ -279,9 +398,11 @@ namespace NetSwitch {
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("自動切換", null, (s,e) => Perform(Toggle)) { Checked = state.Enabled });
             menu.Items.Add(new ToolStripMenuItem("開機啟動", null, (s,e) => Perform(ToggleStartup)) { Checked = startupOn });
+            menu.Items.Add(UpdateMenuItem());
             menu.Items.Add(new ToolStripMenuItem("結束 NetSwitch", null, (s,e) => Quit()));
         }
         void Quit() {
+            if (downloading) { MessageBox.Show(window,"正在下載更新，請稍候。","NetSwitch"); return; }
             if (!preview) {
                 try {
                     string message = metrics.Reconcile(Adapter.Scan(), null, false);
@@ -289,9 +410,12 @@ namespace NetSwitch {
                     if (state.Backup.Count > 0 && MessageBox.Show("部分網路介面尚未連接，無法立即還原其設定。重新連接後可開啟 NetSwitch 並暫停自動切換進行還原。仍要結束？", "NetSwitch", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
                 } catch (Exception e) { MessageBox.Show(e.Message, "原始網路設定無法還原"); return; }
             }
+            ExitApp();
+        }
+        void ExitApp() {
             exiting = true; timer.Stop(); tray.Visible = false;
             if (!preview) { NetworkChange.NetworkAddressChanged -= Changed; NetworkChange.NetworkAvailabilityChanged -= Availability; }
-            tray.Dispose(); if (badgeIcon != null) badgeIcon.Dispose(); settingsMenu.Dispose(); window.Close(); window.Dispose(); icon.Dispose(); ExitThread();
+            tray.Dispose(); if (badgeIcon != null) badgeIcon.Dispose(); settingsMenu.Dispose(); colorMenu.Dispose(); window.Close(); window.Dispose(); colorImages.Dispose(); foreach (var b in swatches.Values) b.Dispose(); icon.Dispose(); ExitThread();
         }
     }
 }

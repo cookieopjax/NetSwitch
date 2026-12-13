@@ -20,12 +20,19 @@ static class Tests {
         catch (Exception e) { Console.Error.WriteLine(e.GetType().FullName + ": " + e.Message); Console.Error.WriteLine(e.StackTrace); Environment.Exit(1); }
     }
     static void Run(string[] args) {
+        if (args.Contains("--check-update")) {
+            var latest=Updater.Check();
+            Console.WriteLine(latest==null ? "No newer release" : "Update available: "+latest.Tag+" "+latest.Sha256);
+            return;
+        }
         if (args.Contains("--preview") || args.Contains("--render")) {
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             var s = new State { Order = new List<Choice> {new Choice {Id="phone",Name="iPhone USB"},new Choice {Id="wired",Name="乙太網路"}}};
             s.SetAlias("phone", "手機網路");
             s.SetAlias("wired", "有線網路");
+            s.SetColor("phone", "purple");
+            s.SetColor("wired", "green");
             Console.WriteLine("Preview: creating form");
             var app = new TrayApp(s, null, false, true);
             Console.WriteLine("Preview: form created");
@@ -47,6 +54,26 @@ static class Tests {
                         form.DrawToBitmap(bitmap, new System.Drawing.Rectangle(0,0,bitmap.Width,bitmap.Height));
                         bitmap.Save(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"preview.png"));
                     }
+                    var colorButton = FindButton(form,"設定顏色 ▾");
+                    colorButton.PerformClick();
+                    var menu = (ContextMenuStrip)typeof(TrayApp).GetField("colorMenu", System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(app);
+                    var orange = menu.Items.OfType<ToolStripMenuItem>().First(i=>i.Text=="琥珀橙");
+                    orange.PerformClick(); menu.Close();
+                    Eq("orange",s.ColorKey("phone"),"UI color menu updates selected network");
+                    var badgeKey = typeof(TrayApp).GetField("badgeColor", System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+                    Eq("orange",(string)badgeKey.GetValue(app),"active network icon changes immediately");
+                    FindButton(form,"暫停自動切換").PerformClick();
+                    Eq("neutral",(string)badgeKey.GetValue(app),"pause changes tray to neutral");
+                    FindButton(form,"恢復自動切換").PerformClick();
+                    Eq("orange",(string)badgeKey.GetValue(app),"resume restores active color");
+                    var simulated = (List<Adapter>)typeof(TrayApp).GetField("adapters", System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(app);
+                    var tick = typeof(TrayApp).GetMethod("Tick", System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+                    simulated.First(a=>a.Id=="phone").Link=false; tick.Invoke(app,null);
+                    Eq("green",(string)badgeKey.GetValue(app),"failover changes icon to backup network color");
+                    simulated.First(a=>a.Id=="phone").Link=true; tick.Invoke(app,null);
+                    Eq("orange",(string)badgeKey.GetValue(app),"reconnect restores preferred network color");
+                    simulated.First(a=>a.Id=="phone").Link=false; simulated.First(a=>a.Id=="wired").Link=false; tick.Invoke(app,null);
+                    Eq("neutral",(string)badgeKey.GetValue(app),"all networks offline changes icon to neutral");
                     Application.ExitThread();
                 };
                 timer.Start();
@@ -108,35 +135,102 @@ static class Tests {
             Eq("True",(restored.Aliases != null).ToString(),"v1.0 settings migration aliases");
         }
         Console.WriteLine("PASS " + count + " total assertions.");
-        Eq("手",TrayBadge.Initial("手機網路"),"CJK first character");
-        Eq("有",TrayBadge.Initial("  有線網路  "),"trimmed CJK first character");
-        Eq("W",TrayBadge.Initial("Wi-Fi"),"Latin first character");
-        Eq("\U0001F4F1",TrayBadge.Initial("\U0001F4F1手機"),"Unicode first text element");
-        Eq("",TrayBadge.Initial("  "),"empty name");
+        using (var original = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath))
+        using (var red = TrayBadge.Render(original, "rose", 16))
+        using (var green = TrayBadge.Render(original, "green", 16)) {
+            var redPixel = red.GetPixel(3, 8);
+            var greenPixel = green.GetPixel(3, 8);
+            Eq("True", (redPixel.R > redPixel.G && greenPixel.G > greenPixel.R).ToString(), "tray fills use selected network color");
+        }
+        var colors = new State { Order = new List<Choice> { new Choice { Id="phone" }, new Choice { Id="wired" } } };
+        Eq("True",colors.EnsureColors().ToString(),"existing managed adapters receive colors");
+        Eq("blue",colors.ColorKey("phone"),"first default color");
+        Eq("green",colors.ColorKey("wired"),"second default color distinct");
+        Eq("False",colors.EnsureColors().ToString(),"existing colors never overwritten");
+        colors.SetColor("PHONE","purple");
+        colors.Order.Reverse();
+        Eq("purple",colors.ColorKey("phone"),"color persists when priorities change");
+        colors.SetAlias("phone","手機");
+        Eq("purple",colors.ColorKey("phone"),"rename does not affect color");
+        using (var memory = new System.IO.MemoryStream()) {
+            var serializer = new System.Xml.Serialization.XmlSerializer(typeof(State));
+            serializer.Serialize(memory,colors); memory.Position=0;
+            var restored=(State)serializer.Deserialize(memory);
+            Eq("purple",restored.ColorKey("phone"),"color survives serialization");
+        }
+        using (var old = new System.IO.StringReader("<State><Order><Choice><Id>old</Id><Name>Old</Name></Choice></Order></State>")) {
+            var restored=(State)new System.Xml.Serialization.XmlSerializer(typeof(State)).Deserialize(old);
+            restored.EnsureColors();
+            Eq("blue",restored.ColorKey("old"),"v1.4 settings migrate with a color");
+        }
+        Eq("neutral",NetworkPalette.Resolve(null).Key,"inactive interface uses neutral color");
+        Eq("neutral",NetworkPalette.Resolve("invalid").Key,"invalid color resolves safely");
+        Eq("7",NetworkPalette.Colors.Select(c=>c.Fill.ToArgb()).Distinct().Count().ToString(),"seven distinct preset colors");
+        try { colors.SetColor("phone","invalid"); throw new Exception("Invalid preset accepted"); }
+        catch(ArgumentException) { Eq("purple",colors.ColorKey("phone"),"invalid preset preserves assigned color"); }
         using (var original = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath)) {
-            string[] initials = {"", "手", "有", "W", "i", "乙"};
-            using (var sheet = new System.Drawing.Bitmap(560, 225))
+            var palette = NetworkPalette.Colors.Concat(new[] {NetworkPalette.Neutral}).ToArray();
+            using (var sheet = new System.Drawing.Bitmap(760, 220))
             using (var g = System.Drawing.Graphics.FromImage(sheet))
             using (var font = new System.Drawing.Font("Microsoft JhengHei UI", 10)) {
                 g.Clear(System.Drawing.Color.White);
-                g.DrawString("16 × 16 px　實際大小／放大預覽",font,System.Drawing.Brushes.Black,12,10);
-                for (int i = 0; i < initials.Length; i++) {
-                    int x = 15 + i * 90;
-                    using (var bitmap = TrayBadge.Render(original, initials[i], 16)) {
-                        g.DrawImageUnscaled(bitmap, x + 25, 42);
+                g.DrawString("系統匣色票｜16 × 16 px 實際大小與放大預覽",font,System.Drawing.Brushes.Black,12,10);
+                using (var dark = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(35,39,46))) g.FillRectangle(dark,0,60,760,31);
+                for (int i = 0; i < palette.Length; i++) {
+                    int x = 12 + i * 94;
+                    using (var bitmap = TrayBadge.Render(original, palette[i].Key, 16)) {
+                        g.DrawImageUnscaled(bitmap, x + 30, 35);
+                        g.DrawImageUnscaled(bitmap, x + 30, 67);
                         g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
                         g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
-                        g.DrawImage(bitmap,new System.Drawing.Rectangle(x,78,72,72),new System.Drawing.Rectangle(0,0,16,16),System.Drawing.GraphicsUnit.Pixel);
+                        g.DrawImage(bitmap,new System.Drawing.Rectangle(x+9,106,64,64),new System.Drawing.Rectangle(0,0,16,16),System.Drawing.GraphicsUnit.Pixel);
                     }
-                    if (initials[i].Length > 0) using (var badge = TrayBadge.Create(original, initials[i])) {
+                    using (var badge = TrayBadge.Create(original, palette[i].Key)) {
                         if (badge.Handle == IntPtr.Zero) throw new Exception("No icon handle");
                     }
-                    g.DrawString(initials[i] == "" ? "原圖示" : initials[i],font,System.Drawing.Brushes.Black,x,165);
+                    g.DrawString(palette[i].Name,font,System.Drawing.Brushes.Black,x+6,182);
                 }
                 sheet.Save(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"tray-preview.png"));
             }
         }
         Console.WriteLine("PASS " + count + " total assertions and native tray icon creation.");
+        string digest = new string('a',64);
+        string releaseJson = "{\"tag_name\":\"v1.7.0\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"NetSwitch-1.7.exe\",\"state\":\"uploaded\",\"size\":55296,\"digest\":\"sha256:"+digest+"\",\"browser_download_url\":\"https://github.com/cookieopjax/NetSwitch/releases/download/v1.7.0/NetSwitch-1.7.exe\"}]}";
+        var release=Updater.ParseLatest(releaseJson,new Version(1,6));
+        Eq("v1.7.0",release.Tag,"newer stable release selected");
+        Eq(digest,release.Sha256,"SHA-256 digest captured");
+        Eq("55296",release.Size.ToString(),"release asset size captured");
+        Eq("True",(Updater.ParseLatest(releaseJson,new Version(1,7,0,0))==null).ToString(),"same version not offered");
+        Eq("True",(Updater.ParseLatest(releaseJson,new Version(1,8))==null).ToString(),"downgrade not offered");
+        Eq("True",(Updater.ParseLatest(releaseJson.Replace("\"prerelease\":false","\"prerelease\":true"),new Version(1,6))==null).ToString(),"prerelease ignored");
+        Eq("True",(Updater.ParseLatest(releaseJson.Replace("\"draft\":false","\"draft\":true"),new Version(1,6))==null).ToString(),"draft ignored");
+        RejectUpdate(()=>Updater.ParseLatest(releaseJson.Replace("github.com/cookieopjax","example.com/cookieopjax"),new Version(1,6)),"reject foreign download host");
+        RejectUpdate(()=>Updater.ParseLatest(releaseJson.Replace(digest,"bad"),new Version(1,6)),"reject missing or invalid digest");
+        RejectUpdate(()=>Updater.ParseLatest(releaseJson.Replace("55296","999999999"),new Version(1,6)),"reject oversized asset");
+        RejectUpdate(()=>Updater.ParseLatest(releaseJson.Replace("NetSwitch-1.7.exe","Other.exe"),new Version(1,6)),"reject incompatible asset");
+        string self=Application.ExecutablePath;
+        string actual=Updater.HashFile(self); long size=new System.IO.FileInfo(self).Length;
+        Updater.VerifyFile(self,actual,size,Updater.Current);
+        Eq("True",Updater.ValidDigest(actual).ToString(),"real executable passes SHA-256 and product/version checks");
+        RejectUpdate(()=>Updater.VerifyFile(self,new string('0',64),size,Updater.Current),"reject tampered digest");
+        RejectUpdate(()=>Updater.VerifyFile(self,actual,size+1,Updater.Current),"reject truncated or oversized file");
+        RejectUpdate(()=>Updater.VerifyFile(self,actual,size,new Version(99,0)),"reject wrong executable version");
+        string folder=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"NetSwitchTest-"+Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(folder);
+        string oldFile=System.IO.Path.Combine(folder,"old"), newFile=System.IO.Path.Combine(folder,"new"), backup=System.IO.Path.Combine(folder,"backup");
+        try {
+            System.IO.File.WriteAllText(oldFile,"old"); System.IO.File.WriteAllText(newFile,"new");
+            Updater.ReplaceFile(newFile,oldFile,backup);
+            Eq("new",System.IO.File.ReadAllText(oldFile),"replacement installs new file");
+            Eq("old",System.IO.File.ReadAllText(backup),"replacement retains previous file for rollback");
+            System.IO.File.Delete(oldFile); System.IO.File.WriteAllText(newFile,"first");
+            Updater.ReplaceFile(newFile,oldFile,backup);
+            Eq("first",System.IO.File.ReadAllText(oldFile),"portable first install creates target");
+        } finally {
+            foreach(string file in new[]{oldFile,newFile,backup}) if(System.IO.File.Exists(file)) System.IO.File.Delete(file);
+            System.IO.Directory.Delete(folder,false);
+        }
+        Console.WriteLine("PASS "+count+" total assertions including updater.");
         try {
             var adapters = Adapter.Scan();
             Console.WriteLine("Read-only adapter scan: " + adapters.Count);
@@ -150,11 +244,23 @@ static class Tests {
             Console.WriteLine("Native metric reads: " + reads + " (no writes).");
         } catch (Exception e) { Console.WriteLine("Read-only scan unavailable: " + e.Message); }
     }
+    static void RejectUpdate(Action action,string title) {
+        try { action(); throw new Exception("Unexpectedly accepted: "+title); }
+        catch(System.IO.InvalidDataException) { Eq("True","True",title); }
+    }
     static void CheckLayout(Control parent) {
         foreach (Control c in parent.Controls) {
             if (c is Button && !parent.ClientRectangle.Contains(c.Bounds))
                 throw new Exception("Clipped button: " + c.Text + " " + c.Bounds + " parent " + parent.ClientRectangle);
             CheckLayout(c);
         }
+    }
+    static Button FindButton(Control parent, string text) {
+        foreach (Control c in parent.Controls) {
+            var b = c as Button;
+            if (b != null && b.Text == text) return b;
+            var nested = FindButton(c,text); if(nested != null) return nested;
+        }
+        return null;
     }
 }
