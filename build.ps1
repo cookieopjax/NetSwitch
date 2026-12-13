@@ -2,7 +2,7 @@ param([string]$OutputPath = 'dist\NetSwitch-1.6.1.exe')
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-if (!(Test-Path -LiteralPath $csc)) { throw '找不到 Windows .NET Framework C# 編譯器。' }
+if (!(Test-Path -LiteralPath $csc)) { throw 'Windows .NET Framework C# compiler not found.' }
 New-Item -ItemType Directory -Force -Path dist | Out-Null
 Add-Type -AssemblyName System.Drawing
 $frames = @()
