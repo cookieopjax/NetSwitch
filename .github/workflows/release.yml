@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - src/AssemblyInfo.cs
+      - build.ps1
       - .github/workflows/release.yml
   workflow_dispatch:
 
@@ -21,7 +22,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
