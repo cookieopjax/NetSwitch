@@ -1,0 +1,85 @@
+name: Release NetSwitch
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - src/AssemblyInfo.cs
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: netswitch-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build and run unit and UI tests
+        shell: powershell
+        run: |
+          .\build.ps1
+          & .\tests\NetSwitch.Tests.exe --render
+          if ($LASTEXITCODE -ne 0) { throw 'UI tests failed.' }
+
+      - name: Publish a newer version and verify the public update
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $files = @(Get-ChildItem dist -Filter 'NetSwitch-*.exe')
+          if ($files.Count -ne 1) { throw 'Expected exactly one release executable.' }
+          $file = $files[0]
+          $version = [version]$file.VersionInfo.FileVersion
+          $tag = 'v' + $version.ToString(3)
+          $manifest = [xml](Get-Content src/app.manifest -Raw)
+          if ($version.Revision -ne 0 -or $file.Name -cne "NetSwitch-$($version.ToString(3)).exe" -or
+              $manifest.assembly.assemblyIdentity.version -ne $version.ToString() -or
+              [Reflection.AssemblyName]::GetAssemblyName($file.FullName).Version -ne $version) {
+            throw 'File name, assembly, file version and manifest must match.'
+          }
+          $endpoint = "repos/$env:GITHUB_REPOSITORY/releases/latest"
+          $latest = gh api $endpoint | ConvertFrom-Json
+          if ($latest.tag_name -notmatch '^v\d+\.\d+\.\d+$') { throw 'Invalid latest version.' }
+          if ([version]$latest.tag_name.Substring(1) -ge [version]$version.ToString(3)) {
+            Write-Host "$tag is already released or superseded."
+            exit 0
+          }
+          $head = gh api "repos/$env:GITHUB_REPOSITORY/commits/main" --jq .sha
+          if ($head -ne $env:GITHUB_SHA) { throw 'Only the current main commit can be released.' }
+          $notes = "docs/releases/$tag.md"
+          $options = @('--generate-notes')
+          if (Test-Path -LiteralPath $notes) { $options = @('--notes-file', $notes) }
+          gh release create $tag $file.FullName --target $env:GITHUB_SHA --title "NetSwitch $tag" --latest @options
+          $json = gh api $endpoint
+          $release = $json | ConvertFrom-Json
+          if ($release.tag_name -cne $tag) { throw 'Latest release does not match.' }
+          $json | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/latest.json"
+          $download = Join-Path $env:RUNNER_TEMP $file.Name
+          gh release download $tag --pattern $file.Name --output $download
+          if ((Get-FileHash $download).Hash -ne (Get-FileHash $file.FullName).Hash) { throw 'Download mismatch.' }
+          "RELEASE_FILE=$download" >> $env:GITHUB_ENV
+
+      - name: Validate with NetSwitch updater
+        if: env.RELEASE_FILE != ''
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Web.Extensions
+          [void][Reflection.Assembly]::LoadFrom((Resolve-Path 'tests/NetSwitch.Tests.exe').Path)
+          $json = Get-Content "$env:RUNNER_TEMP/latest.json" -Raw -Encoding UTF8
+          $updateInfo = [NetSwitch.Updater]::ParseLatest($json, [version]'1.6.0.0')
+          if (!$updateInfo) { throw 'Update was not recognized.' }
+          [NetSwitch.Updater]::VerifyFile($env:RELEASE_FILE, $updateInfo.Sha256, $updateInfo.Size, $updateInfo.Version)
+          Write-Host "Verified $($updateInfo.Tag) $($updateInfo.Sha256)"
