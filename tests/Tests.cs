@@ -54,7 +54,12 @@ static class Tests {
                         form.DrawToBitmap(bitmap, new System.Drawing.Rectangle(0,0,bitmap.Width,bitmap.Height));
                         bitmap.Save(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"preview.png"));
                     }
-                    var colorButton = FindButton(form,"設定顏色 ▾");
+                    var colorButton = FindButton(form,"設定顏色");
+                    var settingsButton = FindButton(form,"設定");
+                    Eq("True",(colorButton.Image.Width>=14 && settingsButton.Image.Width>=14).ToString(),"both dropdown arrows use larger bitmap");
+                    var networkList=(ListView)typeof(TrayApp).GetField("list",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(app);
+                    Eq("True",(networkList.GetItemRect(0).Height>=24).ToString(),"network rows are taller");
+                    Eq("26",networkList.SmallImageList.ImageSize.Width.ToString(),"rank swatch includes spacing");
                     colorButton.PerformClick();
                     var menu = (ContextMenuStrip)typeof(TrayApp).GetField("colorMenu", System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(app);
                     var orange = menu.Items.OfType<ToolStripMenuItem>().First(i=>i.Text=="琥珀橙");
@@ -198,6 +203,8 @@ static class Tests {
         string releaseJson = "{\"tag_name\":\"v1.7.0\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"NetSwitch-1.7.exe\",\"state\":\"uploaded\",\"size\":55296,\"digest\":\"sha256:"+digest+"\",\"browser_download_url\":\"https://github.com/cookieopjax/NetSwitch/releases/download/v1.7.0/NetSwitch-1.7.exe\"}]}";
         var release=Updater.ParseLatest(releaseJson,new Version(1,6));
         Eq("v1.7.0",release.Tag,"newer stable release selected");
+        var patchRelease=Updater.ParseLatest(releaseJson.Replace("v1.7.0","v1.6.1").Replace("NetSwitch-1.7.exe","NetSwitch-1.6.1.exe"),new Version(1,6,0,0));
+        Eq("NetSwitch-1.6.1.exe",patchRelease.AssetName,"patch release full-version executable accepted");
         Eq(digest,release.Sha256,"SHA-256 digest captured");
         Eq("55296",release.Size.ToString(),"release asset size captured");
         Eq("True",(Updater.ParseLatest(releaseJson,new Version(1,7,0,0))==null).ToString(),"same version not offered");

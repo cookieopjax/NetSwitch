@@ -38,6 +38,17 @@ namespace NetSwitch {
             }
             return b;
         }
+        public static Bitmap RowSwatch(string key) {
+            // Wider transparent canvas creates a deliberate gap between the dot
+            // and the native ListView rank; taller canvas sets the native row height.
+            var b = new Bitmap(26,24,PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(b)) {
+                g.Clear(Color.Transparent);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var brush = new SolidBrush(Resolve(key).Fill)) g.FillEllipse(brush,3,6,12,12);
+            }
+            return b;
+        }
     }
     public static class TrayBadge {
         [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);

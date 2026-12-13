@@ -26,6 +26,8 @@ namespace NetSwitch {
         readonly ContextMenuStrip settingsMenu, colorMenu;
         readonly ImageList colorImages = new ImageList();
         readonly Dictionary<string,Bitmap> swatches = new Dictionary<string,Bitmap>();
+        readonly List<Bitmap> rowSwatches = new List<Bitmap>();
+        readonly Bitmap dropdownArrow = MakeDropdownArrow();
         readonly Icon icon;
         Icon badgeIcon;
         string badgeColor = null;
@@ -62,15 +64,17 @@ namespace NetSwitch {
             list = new ListView { View = View.Details, Dock = DockStyle.Fill, FullRowSelect = true, MultiSelect = false,
                 HideSelection = false, BorderStyle = BorderStyle.FixedSingle, HeaderStyle = ColumnHeaderStyle.Nonclickable, ShowItemToolTips = true };
             colorImages.ColorDepth = ColorDepth.Depth32Bit;
-            colorImages.ImageSize = new Size(16,16);
+            colorImages.ImageSize = new Size(26,24);
             foreach (var color in NetworkPalette.Colors.Concat(new[] { NetworkPalette.Neutral })) {
                 var swatch = NetworkPalette.Swatch(color.Key);
                 swatches.Add(color.Key, swatch);
-                colorImages.Images.Add(color.Key, swatch);
+                var rowSwatch = NetworkPalette.RowSwatch(color.Key);
+                rowSwatches.Add(rowSwatch);
+                colorImages.Images.Add(color.Key, rowSwatch);
             }
             list.SmallImageList = colorImages;
-            list.Columns.Add("順序", 70); list.Columns.Add("網路介面", 282); list.Columns.Add("狀態", 120); list.Columns.Add("顏色", 104);
-            list.Resize += (s,e) => { list.Columns[1].Width = Math.Max(160, list.ClientSize.Width - 310); };
+            list.Columns.Add("順序", 78); list.Columns.Add("網路介面", 282); list.Columns.Add("狀態", 120); list.Columns.Add("顏色", 104);
+            list.Resize += (s,e) => { list.Columns[1].Width = Math.Max(160, list.ClientSize.Width - 318); };
             list.SelectedIndexChanged += (s,e) => UpdateButtons();
             list.DoubleClick += (s,e) => { if (SelectedId != null) Prefer(SelectedId); };
             layout.Controls.Add(list, 0, 1);
@@ -86,8 +90,14 @@ namespace NetSwitch {
             startup = MakeButton("開機啟動", 132, false, ToggleStartup);
             settingsMenu = new ContextMenuStrip { Font = window.Font };
             colorMenu = new ContextMenuStrip { Font = window.Font, ShowImageMargin = true, ShowCheckMargin = true };
-            colorButton = MakeButton("設定顏色 ▾", 116, false, OpenColorMenu);
-            settingsButton = MakeButton("設定 ▾", 90, false, OpenSettings);
+            colorButton = MakeButton("設定顏色", 116, false, OpenColorMenu);
+            settingsButton = MakeButton("設定", 90, false, OpenSettings);
+            foreach(var dropdown in new[]{colorButton,settingsButton}) {
+                dropdown.Image=dropdownArrow;
+                dropdown.ImageAlign=ContentAlignment.MiddleRight;
+                dropdown.TextImageRelation=TextImageRelation.TextBeforeImage;
+                dropdown.Padding=new Padding(2,0,6,0);
+            }
             options.Controls.AddRange(new Control[] { toggle, startup, colorButton, settingsButton }); layout.Controls.Add(options, 0, 3);
             menu = new ContextMenuStrip { Font = new Font("Microsoft JhengHei UI", 10) };
             menu.Opening += (s,e) => BuildMenu();
@@ -116,6 +126,16 @@ namespace NetSwitch {
                 BackColor = primary ? Blue : Color.White, ForeColor = primary ? Color.White : Ink, Margin = new Padding(0, 0, 8, 0), Cursor = Cursors.Hand };
             b.FlatAppearance.BorderColor = primary ? Blue : Color.FromArgb(211, 220, 230);
             b.Click += (s,e) => Perform(click); return b;
+        }
+        static Bitmap MakeDropdownArrow() {
+            var bitmap=new Bitmap(16,16,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using(var g=Graphics.FromImage(bitmap)) {
+                g.Clear(Color.Transparent);
+                g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using(var brush=new SolidBrush(Ink))
+                    g.FillPolygon(brush,new[]{new Point(2,5),new Point(14,5),new Point(8,12)});
+            }
+            return bitmap;
         }
         void Perform(Action action) {
             try { action(); Tick(); }
@@ -415,7 +435,7 @@ namespace NetSwitch {
         void ExitApp() {
             exiting = true; timer.Stop(); tray.Visible = false;
             if (!preview) { NetworkChange.NetworkAddressChanged -= Changed; NetworkChange.NetworkAvailabilityChanged -= Availability; }
-            tray.Dispose(); if (badgeIcon != null) badgeIcon.Dispose(); settingsMenu.Dispose(); colorMenu.Dispose(); window.Close(); window.Dispose(); colorImages.Dispose(); foreach (var b in swatches.Values) b.Dispose(); icon.Dispose(); ExitThread();
+            tray.Dispose(); if (badgeIcon != null) badgeIcon.Dispose(); settingsMenu.Dispose(); colorMenu.Dispose(); window.Close(); window.Dispose(); colorImages.Dispose(); foreach (var b in swatches.Values) b.Dispose(); foreach(var b in rowSwatches) b.Dispose(); dropdownArrow.Dispose(); icon.Dispose(); ExitThread();
         }
     }
 }
