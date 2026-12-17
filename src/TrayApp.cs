@@ -38,7 +38,10 @@ namespace NetSwitch {
         ReleaseInfo availableUpdate;
         bool updateBusy, downloading;
         bool forced, exiting, running, startupOn;
-        volatile bool networkChanged = true;
+        readonly ScanSchedule scans = new ScanSchedule();
+        readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        readonly InterfaceWatch interfaces;
+        bool networkChanged = true;
         int scanQueued;
 
         public TrayApp(State settings, EventWaitHandle wake, bool background, bool preview) {
@@ -115,10 +118,11 @@ namespace NetSwitch {
                 } catch (Exception e) { startupError = "開機啟動設定失敗：" + e.Message; }
                 NetworkChange.NetworkAddressChanged += Changed;
                 NetworkChange.NetworkAvailabilityChanged += Availability;
+                interfaces = new InterfaceWatch(QueueNetworkScan);
             }
             timer = new System.Windows.Forms.Timer { Interval = 200 };
-            timer.Tick += (s,e) => { if (wake != null && wake.WaitOne(0)) ShowWindow(); Tick(); if (!preview && DateTime.UtcNow >= nextUpdateCheck && !updateBusy) CheckUpdate(false); };
-            Tick(); timer.Start();
+            timer.Tick += (s,e) => { if (wake != null && wake.WaitOne(0)) ShowWindow(); Poll(false); if (!preview && DateTime.UtcNow >= nextUpdateCheck && !updateBusy) CheckUpdate(false); };
+            Poll(true); timer.Start();
             if (!background || state.Order.Count == 0) ShowWindow();
         }
         Button MakeButton(string text, int width, bool primary, Action click) {
@@ -143,13 +147,21 @@ namespace NetSwitch {
         }
         void Changed(object sender, EventArgs e) { QueueNetworkScan(); }
         void Availability(object sender, NetworkAvailabilityEventArgs e) { QueueNetworkScan(); }
+        void Poll(bool signal) {
+            if (exiting || (preview && !signal)) return;
+            if (signal) networkChanged = true;
+            var now = DateTime.UtcNow;
+            bool due = scans.Due(clock.ElapsedMilliseconds, signal);
+            if (due || (!preview && !interfaces.Registered && now - lastApply >= TimeSpan.FromSeconds(1)) ||
+                (policy.ReturnAt.HasValue && now >= policy.ReturnAt.Value)) Tick();
+            else if (policy.ReturnAt.HasValue && window.Visible) RefreshView(now);
+        }
         void QueueNetworkScan() {
-            networkChanged = true;
             if (exiting || !window.IsHandleCreated || Interlocked.CompareExchange(ref scanQueued, 1, 0) != 0) return;
             try {
                 window.BeginInvoke(new Action(() => {
                     Interlocked.Exchange(ref scanQueued, 0);
-                    Tick();
+                    Poll(true);
                 }));
             } catch (InvalidOperationException) { Interlocked.Exchange(ref scanQueued, 0); }
         }
@@ -329,7 +341,7 @@ namespace NetSwitch {
                     };
                 }
                 string newTopology = string.Join("|", adapters.Select(a => a.Id + a.Link + a.V4 + a.V6));
-                if (newTopology != topology) { topology = newTopology; changed = true; }
+                if (newTopology != topology) { topology = newTopology; changed = true; scans.Changed(clock.ElapsedMilliseconds); }
                 string before = policy.Active;
                 var order = state.Order.Select(x => x.Id).ToList();
                 var ready = new HashSet<string>(adapters.Where(a => a.Ready).Select(a => a.Id), StringComparer.OrdinalIgnoreCase);
@@ -434,7 +446,7 @@ namespace NetSwitch {
         }
         void ExitApp() {
             exiting = true; timer.Stop(); tray.Visible = false;
-            if (!preview) { NetworkChange.NetworkAddressChanged -= Changed; NetworkChange.NetworkAvailabilityChanged -= Availability; }
+            if (!preview) { NetworkChange.NetworkAddressChanged -= Changed; NetworkChange.NetworkAvailabilityChanged -= Availability; interfaces.Dispose(); }
             tray.Dispose(); if (badgeIcon != null) badgeIcon.Dispose(); settingsMenu.Dispose(); colorMenu.Dispose(); window.Close(); window.Dispose(); colorImages.Dispose(); foreach (var b in swatches.Values) b.Dispose(); foreach(var b in rowSwatches) b.Dispose(); dropdownArrow.Dispose(); icon.Dispose(); ExitThread();
         }
     }

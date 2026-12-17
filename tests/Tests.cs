@@ -85,6 +85,20 @@ static class Tests {
             }
             Application.Run(app); return;
         }
+        var schedule = new ScanSchedule();
+        Eq("True",schedule.Due(0,true).ToString(),"startup scan");
+        Eq("False",schedule.Due(40,true).ToString(),"coalesce notification burst");
+        Eq("True",schedule.Due(200,false).ToString(),"deferred signal is retained");
+        Eq("True",schedule.Due(400,false).ToString(),"check gateway after link-up");
+        Eq("True",schedule.Due(1000,false).ToString(),"second gateway check");
+        Eq("True",schedule.Due(2500,false).ToString(),"last gateway check");
+        int idleScans=0;
+        for(long ms=2700;ms<=62500;ms+=200) if(schedule.Due(ms,false)) idleScans++;
+        Eq("12",idleScans.ToString(),"one minute of stable network");
+        Eq("True",schedule.Due(62501,true).ToString(),"unplug immediately after fallback scan");
+        Eq("True",schedule.Due(62701,true).ToString(),"reconnect promptly triggers another scan");
+        using (var monitor = new InterfaceWatch(delegate {}))
+            Eq("True",monitor.Registered.ToString(),"IP interface watcher registration");
         var p = new PriorityPolicy();
         Eq("wired", At(p,0,new[]{"wired","wifi"}), "initial backup");
         Eq("phone", At(p,1,new[]{"phone","wired","wifi"}), "first connection immediately preempts backup");

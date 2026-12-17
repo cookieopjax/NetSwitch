@@ -1,0 +1,52 @@
+name: Compare idle CPU with v1.6.1
+on:
+  push:
+    branches: [perf/idle-network-scans]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: candidate
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: 1c90b195c167c4c529bf4987de81cdc7bc64398d
+          path: baseline
+      - name: Build and test candidate
+        shell: powershell
+        working-directory: candidate
+        run: |
+          .\build.ps1
+          & .\tests\NetSwitch.Tests.exe --render
+          if ($LASTEXITCODE -ne 0) { throw 'UI tests failed.' }
+      - name: Measure both hidden tray loops on the same machine
+        shell: powershell
+        run: |
+          $root = $PWD.Path
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          foreach ($dir in @('baseline','candidate')) {
+            Set-Location "$root\$dir"
+            # Instrument only the runner's throwaway copy. Never set network metrics.
+            $net = Get-Content src/Network.cs -Raw -Encoding UTF8
+            $net = $net.Replace('public static List<Adapter> Scan() {','public static int ScanCount; public static List<Adapter> Scan() { ScanCount++;')
+            $net = $net.Replace('Check(SetIpInterfaceEntry(row));','return;')
+            if ($net.Contains('SetIpInterfaceEntry(row)')) { throw 'Metric writes must be disabled' }
+            Set-Content src/Network.cs $net -Encoding UTF8
+            $state = Get-Content src/State.cs -Raw -Encoding UTF8
+            $state = $state.Replace('public string Reconcile(', 'public static int CheckCount; public string Reconcile(').Replace('var errors = new List<string>();','CheckCount++; var errors = new List<string>();')
+            Set-Content src/State.cs $state -Encoding UTF8
+            $sources = @(Get-ChildItem src -Filter '*.cs' | ForEach-Object FullName)
+            & $csc /nologo /target:exe /platform:x64 /optimize+ /codepage:65001 /main:IdleProbe /out:probe.exe /win32icon:$root\candidate\src\NetSwitch.ico /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll $sources "$root\candidate\tests\IdleProbe.cs"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not compile probe' }
+          }
+          foreach ($dir in @('baseline','candidate')) {
+            Set-Location "$root\$dir"
+            & .\probe.exe $dir
+            if ($LASTEXITCODE -ne 0) { throw 'Probe failed' }
+          }
