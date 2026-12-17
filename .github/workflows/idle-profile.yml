@@ -45,7 +45,7 @@ jobs:
             & $csc /nologo /target:exe /platform:x64 /optimize+ /codepage:65001 /main:IdleProbe /out:probe.exe /win32icon:$root\candidate\src\NetSwitch.ico /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll $sources "$root\candidate\tests\IdleProbe.cs"
             if ($LASTEXITCODE -ne 0) { throw 'Could not compile probe' }
           }
-          foreach ($dir in @('baseline','candidate')) {
+          foreach ($dir in @('candidate','baseline')) {
             Set-Location "$root\$dir"
             & .\probe.exe $dir
             if ($LASTEXITCODE -ne 0) { throw 'Probe failed' }
