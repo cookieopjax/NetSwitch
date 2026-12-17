@@ -85,6 +85,26 @@ static class Tests {
             }
             Application.Run(app); return;
         }
+        var schedule = new ScanSchedule();
+        Eq("True",schedule.Due(0,true).ToString(),"startup scan");
+        Eq("False",schedule.Due(40,true).ToString(),"coalesce notification burst");
+        Eq("True",schedule.Due(200,false).ToString(),"deferred signal is retained");
+        Eq("True",schedule.Due(400,false).ToString(),"check gateway after link-up");
+        Eq("True",schedule.Due(1000,false).ToString(),"second gateway check");
+        Eq("True",schedule.Due(2500,false).ToString(),"last gateway check");
+        int idleScans=0;
+        for(long ms=2700;ms<=62500;ms+=200) if(schedule.Due(ms,false)) idleScans++;
+        Eq("12",idleScans.ToString(),"one minute of stable network");
+        Eq("True",schedule.Due(62501,true).ToString(),"unplug immediately after fallback scan");
+        Eq("True",schedule.Due(62701,true).ToString(),"reconnect promptly triggers another scan");
+        var missed = new ScanSchedule();
+        Eq("True",missed.Due(0,false).ToString(),"initial scan without a notification");
+        Eq("False",missed.Due(4999,false).ToString(),"no full scan while idle before fallback");
+        Eq("True",missed.Due(5000,false).ToString(),"fallback catches a missing network notification");
+        missed.Changed(5000);
+        Eq("True",missed.Due(5200,false).ToString(),"gateway recheck after a change detected by fallback");
+        using (var monitor = new InterfaceWatch(delegate {}))
+            Eq("True",monitor.Registered.ToString(),"IP interface watcher registration");
         var p = new PriorityPolicy();
         Eq("wired", At(p,0,new[]{"wired","wifi"}), "initial backup");
         Eq("phone", At(p,1,new[]{"phone","wired","wifi"}), "first connection immediately preempts backup");
@@ -205,6 +225,9 @@ static class Tests {
         Eq("v1.7.0",release.Tag,"newer stable release selected");
         var patchRelease=Updater.ParseLatest(releaseJson.Replace("v1.7.0","v1.6.1").Replace("NetSwitch-1.7.exe","NetSwitch-1.6.1.exe"),new Version(1,6,0,0));
         Eq("NetSwitch-1.6.1.exe",patchRelease.AssetName,"patch release full-version executable accepted");
+        var perfJson=releaseJson.Replace("v1.7.0","v1.6.2").Replace("NetSwitch-1.7.exe","NetSwitch-1.6.2.exe");
+        Eq("NetSwitch-1.6.2.exe",Updater.ParseLatest(perfJson,new Version(1,6,1,0)).AssetName,"1.6.1 accepts the performance update");
+        Eq("True",(Updater.ParseLatest(perfJson,new Version(1,6,2,0))==null).ToString(),"1.6.2 does not offer itself again");
         Eq(digest,release.Sha256,"SHA-256 digest captured");
         Eq("55296",release.Size.ToString(),"release asset size captured");
         Eq("True",(Updater.ParseLatest(releaseJson,new Version(1,7,0,0))==null).ToString(),"same version not offered");
